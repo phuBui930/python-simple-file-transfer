@@ -5,8 +5,11 @@
 >
 > **Nghi thức khi một việc xong:**
 > 1. Cắt khối chi tiết của việc đó ra khỏi mục *Đang làm / Tiếp theo*.
-> 2. Dán **một dòng** xuống mục *Nhật ký hoàn thành*, kèm `YYYY-MM-DD` và commit hash.
-> 3. Chỉ đánh dấu xong khi code chạy được **và đã commit** — journal trỏ tới hash, không trỏ tới trí nhớ.
+> 2. Dán **một dòng** xuống mục *Nhật ký hoàn thành*, mở đầu bằng **thời điểm commit**
+>    (`HH:MM`, giờ máy). Không ghi hash: hash chỉ biết được *sau* khi commit, còn
+>    `git log --follow PLAN.md` đã trỏ về đúng commit rồi.
+> 3. Chỉ đánh dấu xong khi code chạy được **và** entry nằm chung commit với code —
+>    một việc, một commit.
 >
 > Cập nhật lần cuối: **2026-12-13**
 
@@ -20,6 +23,7 @@
 | Gửi/nhận theo chunk 64 KiB, `recv_exact()` | ✅ có |
 | ACK `OK` sau khi ghi xong | ✅ có |
 | CLI `send` / `recv` với `--host`, `--port`, `-o`, `--multiple` | ✅ có |
+| Xử lý lỗi & timeout phía CLI (exit code, không traceback) | ✅ có |
 | Checksum SHA-256 | ❌ chưa |
 | Mã hoá payload | ❌ chưa |
 | Test tự động (`test_file_transfer.py`) | ❌ chưa có file, dù README đã nhắc |
@@ -88,9 +92,12 @@ python3 file_transfer.py send 127.0.0.1 9000 secret.zip --password mysecret
 
 ## Nhật ký hoàn thành
 
-> Mới nhất ở trên. Một dòng một việc. Chi tiết "tại sao" thì để trong commit message,
-> ở đây chỉ cần đủ để sau này tra ngược ra commit.
+> Mới nhất ở trên. Một dòng một việc, mở đầu bằng thời điểm commit. Chi tiết "tại sao"
+> thì để trong commit message, ở đây chỉ cần đủ để sau này tra ngược ra commit.
 
 ### 2026-12-13
-- ✅ **Khung truyền file cơ bản** — header `!IQ` 12 byte, `recv_exact()`, chunk 64 KiB, ACK `OK`, CLI `send`/`recv` (gốc commit `20f9881`; phần sửa thêm đang nằm ở working tree, **chưa commit**).
-- 📝 **Tái cấu trúc `PLAN.md`** thành plan + journal một file, để lịch sử không bị xoá mất mỗi lần xong việc.
+- 21:46 — 📝 **Journal ghi thời điểm commit thay vì hash** — bỏ hash khỏi mọi entry, thay bằng `HH:MM`.
+- 21:45 — 📝 **Chốt quy ước journal** — một entry cho mỗi commit, entry nằm ngay trong commit chứa thay đổi.
+- 21:41 — ✅ **Xử lý lỗi & timeout phía CLI** — `main()` bắt `TimeoutError`/`OSError`, in một dòng và trả exit code `1` thay vì traceback; `serve()` có nhánh timeout riêng và trả status khác `0` khi nhận thất bại; `--multiple` với PATH là file bị chặn bằng `SystemExit`; gộp predicate `is_dir_dest()` dùng chung, xoá dead code sau `recv_exact()`.
+- 12:06 — ✅ **Khung truyền file cơ bản** — header `!IQ` 12 byte, `recv_exact()`, chunk 64 KiB, ACK `OK`, CLI `send`/`recv`.
+- 12:06 — 📝 **Tái cấu trúc `PLAN.md`** thành plan + journal một file, để lịch sử không bị xoá mất mỗi lần xong việc.
