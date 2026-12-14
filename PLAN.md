@@ -11,7 +11,7 @@
 > 3. Chỉ đánh dấu xong khi code chạy được **và** entry nằm chung commit với code —
 >    một việc, một commit.
 >
-> Cập nhật lần cuối: **2026-12-13**
+> Cập nhật lần cuối: **2026-12-14**
 
 ---
 
@@ -19,46 +19,34 @@
 
 | Hạng mục | Trạng thái |
 | --- | --- |
-| Header `!IQ` 12 byte (độ dài tên + kích thước file) | ✅ có |
+| Header `!4sBIQ` 17 byte: magic `PFTP`, flags (version + cờ mã hoá), `name_len`, `file_size` | ✅ có |
 | Gửi/nhận theo chunk 64 KiB, `recv_exact()` | ✅ có |
-| ACK `OK` sau khi ghi xong | ✅ có |
-| CLI `send` / `recv` với `--host`, `--port`, `-o`, `--multiple` | ✅ có |
-| Xử lý lỗi & timeout phía CLI (exit code, không traceback) | ✅ có |
-| Checksum SHA-256 | ❌ chưa |
-| Mã hoá payload | ❌ chưa |
-| Test tự động (`test_file_transfer.py`) | ❌ chưa có file, dù README đã nhắc |
+| SHA-256 cho cả file, digest 32 byte gửi sau payload, tính trên plaintext | ✅ có |
+| Ghi ra `<đích>.part`, `flush` + `fsync`, rồi `os.replace` (không đụng file cũ khi lỗi) | ✅ có |
+| Hash lại file từ đĩa trước khi ACK; phân biệt hỏng `network/framing` vs `disk write` | ✅ có |
+| ACK `OK ` / `ERR`; sender kiểm tra nội dung ACK chứ không chỉ độ dài | ✅ có |
+| CLI `send` / `recv` với `--ip`, `--port`, `-o`, `--multiple`, `--timeout`, exit code | ✅ có |
+| Kiểm tra `version` trong flags và từ chối gói có bit mã hoá khi chưa hỗ trợ | ❌ chưa |
+| Mã hoá payload (bit 0 của `flags` đã dành chỗ) | ❌ chưa |
+| `tempfile.mkstemp` thay cho `<đích>.part` cố định (chống symlink/race) | ❌ chưa |
+| Test tự động trong repo | ❌ chưa có file |
 
 ---
 
 ## Đang làm / Tiếp theo
 
-### Giai đoạn 1 — Checksum (Kiểm tra toàn vẹn file)
+> Giai đoạn 1 (checksum SHA-256) đã xong — xem nhật ký ngày 2026-12-14 bên dưới.
 
-**Mục tiêu:** file nhận được khớp 100% từng bit với file gốc; phát hiện hỏng dữ liệu
-(lỗi ổ đĩa, lỗi RAM, hoặc dữ liệu bị sửa trên đường truyền).
+### Giai đoạn 2 — Header v2: phần còn lại
 
-**Thiết kế:**
-- Thuật toán: `hashlib.sha256()` — thư viện chuẩn, digest cố định **32 bytes**, không cần cài thêm gói.
-- Tính theo luồng (streaming), không đọc file 2 lần, không tốn thêm RAM:
-  - Bên gửi: trong vòng lặp chunk `64 KiB`, vừa `sock.sendall(chunk)` vừa `hasher.update(chunk)`.
-  - Bên nhận: trong vòng lặp `conn.recv(...)`, vừa `f.write(chunk)` vừa `hasher.update(chunk)`.
-- Truyền & đối chiếu:
-  - Sau `file_size` byte nội dung, bên gửi gửi tiếp **32 bytes** `hasher.digest()`.
-  - Bên nhận đọc đủ 32 bytes bằng `recv_exact(conn, 32)` rồi so với digest tự tính:
-    - khớp → `b"OK"`;
-    - lệch → xoá file rác vừa ghi và gửi `b"ERR"` (hoặc đóng kết nối kèm thông báo).
-
-**Điều kiện xong:** có test truyền file bình thường + test giả lập sửa 1 byte trên
-đường truyền và bên nhận phải phát hiện ra.
-
-### Giai đoạn 2 — Chuẩn hoá Header v2
-
-Nâng `HEADER_FORMAT` để bật/tắt linh hoạt checksum và mã hoá:
-- thêm `flags` (1 byte): bit 0 = có checksum, bit 1 = có mã hoá;
-- thêm `salt` / `nonce` (16–24 bytes) vào metadata trước `file_data`.
-
-**Lưu ý:** đổi header là **breaking change** với mọi bản đang chạy. Nên thêm magic +
-version byte ngay từ đầu để bên nhận từ chối gói tin lạ thay vì đọc rác rồi treo.
+- **Đã xong:** header 17 byte `!4sBIQ` gồm magic `PFTP`, `flags` (bit 0 = mã hoá,
+  bits [3:1] = version, bits [7:4] dự phòng), `name_len`, `file_size`. Bên nhận đã
+  kiểm tra magic để từ chối gói lạ.
+- **Còn lại:** thêm trường `nonce` (và `salt` nếu chọn phương án thuần stdlib) ngay
+  sau `flags`, chỉ làm khi bắt tay vào Giai đoạn 3.
+- **Còn lại:** bên nhận phải tách `version = (flags >> 1) & 0b111` và từ chối gói có
+  version lạ, cũng như từ chối `isencrypted = 1` khi chưa hỗ trợ — hiện tại gói tin
+  v1 sẽ bị hiểu sai thay vì bị từ chối dứt khoát.
 
 ### Giai đoạn 3 — Mã hoá Payload
 
@@ -71,22 +59,48 @@ Mã hoá `file_data` trước khi đẩy xuống socket để người nghe lén
    password, salt, 100_000)` để ra khoá 32 bytes; keystream từ `SHA-256(counter)` XOR với
    dữ liệu từng chunk; kèm `hmac` để kiểm tra toàn vẹn.
 
+**Quyết định đã chốt (chưa code):**
+- Mã hoá **cả file như một luồng**, không đóng khung từng chunk: `payload_size` là
+  kích thước ciphertext (plaintext + 16 với GCM, + 32 với keystream + HMAC), nên không
+  cần `len(4B) | ciphertext` mỗi record và không cần file tạm chứa ciphertext.
+- `nonce` ngẫu nhiên **mỗi file**, gửi trong header, tuyệt đối không tái sử dụng;
+  GCM giới hạn ~64 GiB cho một cặp (key, nonce).
+- Đưa `header + filename` vào **AAD**, nếu không kẻ tấn công sửa được `payload_size`
+  hoặc tên file mà authentication tag vẫn hợp lệ.
+- Trailer vẫn là SHA-256 của **plaintext** để so được với `sha256sum`; khi bật AEAD thì
+  checksum trở nên dư thừa, nên dự kiến có `--checksum auto|on|off` (auto = tắt khi mã hoá).
+- Đổi tên field `file_size` → `payload_size` khi bật mã hoá, để không ai đem nó so với
+  `os.path.getsize()`.
+- Bên nhận chỉ được `os.replace()` **sau** khi `decryptor.finalize()` xác thực tag:
+  streaming decrypt trả plaintext trước khi biết dữ liệu có bị sửa hay không.
+
 **CLI & giao thức:**
 ```bash
-python3 file_transfer.py recv -p 9000 -o ./nhan/ --password mysecret
-python3 file_transfer.py send 127.0.0.1 9000 secret.zip --password mysecret
+python3 file_transfer.py recv -p 3667 -o ./nhan/ --password mysecret
+python3 file_transfer.py send 127.0.0.1 3667 secret.zip --password mysecret
 ```
 - Thêm `--password` (hoặc `--key`) cho cả `send` và `recv`.
-- Mỗi lần gửi sinh `salt`/`nonce` mới → cùng mật khẩu vẫn ra bản mã khác nhau.
+- Capability nằm trong `flags` của header, không nằm trên CLI: bên nhận đọc `flags` rồi
+  tự chọn đường giải mã, thứ duy nhất phải khớp giữa hai bên là `--password`.
 - Sai mật khẩu **phải** bị phát hiện (qua authentication tag) và không được lưu file rác.
 
 **Điều kiện xong:** test đúng mật khẩu (giải mã khớp file gốc) + test sai mật khẩu
-(báo lỗi, không lưu file hỏng).
+(báo lỗi, `.part` bị xoá, file đích cũ không bị đụng).
 
-### Giai đoạn 4 — Hoàn thiện tài liệu
+### Giai đoạn 4 — Test tự động & hoàn thiện tài liệu
 
-- Cập nhật sơ đồ gói tin mới vào `README.md`.
-- Chạy toàn bộ `unittest` và kiểm thử thực tế trên 2 terminal.
+- `tests/test_transfer.py` dùng `pytest`, dựng sender/receiver bằng subprocess. Server
+  chưa in gì khi bắt đầu listen, nên thêm một dòng `Listening on <ip>:<port>` ra stdout
+  rồi cho test chờ đọc đúng dòng đó — tránh `sleep` và tránh cảnh test `connect()` thử
+  làm mất slot kết nối duy nhất khi không có `--multiple`.
+- Các case đã kiểm tay và cần chuyển thành test: file bình thường, file 0 byte, sửa 1
+  byte trên đường truyền (TCP proxy ở giữa), ACK sai (`b"XYZ"`), file đổi kích thước
+  giữa `getsize` và lúc đọc (FIFO), port đóng, hai chiều timeout, sai mật khẩu.
+- Cập nhật lại sơ đồ gói tin trong `README.md` sau khi thêm `nonce`/`salt`.
+- Dọn nốt các điểm hardening còn treo: ghi file theo symlink, giới hạn `file_size`
+  (chống disk-fill), `tempfile.mkstemp` thay `.part` cố định, `fsync` thư mục sau
+  `os.replace`, Ctrl-C ở `--multiple` in traceback, tên file do bên gửi đặt bị in
+  thẳng ra terminal (log injection).
 
 ---
 
@@ -94,6 +108,9 @@ python3 file_transfer.py send 127.0.0.1 9000 secret.zip --password mysecret
 
 > Mới nhất ở trên. Một dòng một việc, mở đầu bằng thời điểm commit. Chi tiết "tại sao"
 > thì để trong commit message, ở đây chỉ cần đủ để sau này tra ngược ra commit.
+
+### 2026-12-14
+- 15:16 — ✅ **Checksum SHA-256, verify từ đĩa, header v2** — đổi header sang `!4sBIQ` (magic `PFTP` + `flags` chứa version và cờ mã hoá); sender gửi 32 byte digest plaintext sau payload; receiver ghi `<đích>.part`, `flush` + `fsync`, đóng file rồi hash lại từ đĩa và chỉ `os.replace` khi khớp, nhờ vậy phân biệt được hỏng `network/framing` hay `disk write`; ACK đổi thành `OK ` / `ERR`. Sửa hai lỗi major: sender kiểm tra nội dung ACK (`RuntimeError` thay cho exit 0 im lặng, `main()` bắt thêm `RuntimeError`) và guard `sent != file_size` chặn file đổi kích thước giữa chừng trước khi gửi digest; `.part` luôn bị xoá khi lỗi, file đích cũ không bị đụng.
 
 ### 2026-12-13
 - 21:46 — 📝 **Journal ghi thời điểm commit thay vì hash** — bỏ hash khỏi mọi entry, thay bằng `HH:MM`.
