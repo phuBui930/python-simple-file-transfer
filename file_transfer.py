@@ -6,6 +6,7 @@ import socket
 import struct
 import sys
 import hashlib
+import tempfile
 
 # Wire header (17 bytes, network / big-endian order '!'):
 #   [0..3]   bytes ('4s') : Byte magic định danh giao thức.
@@ -157,11 +158,11 @@ def receive_one_file(conn, addr, dest):
 
     received = 0
     dest_path = get_dest_path(dest, safe_name)
-    temp_path = f'{dest_path}.part'
+    fd, temp_path = tempfile.mkstemp(suffix='.part', dir=os.path.dirname(dest_path))
     stream_hasher = hashlib.sha256()  # hash while receiving: separates network from disk faults
     verified = False
     try:
-        with open(temp_path, 'wb') as f:
+        with os.fdopen(fd, 'w+b') as f:
             while received < file_size:
                 chunk = recv_exact(conn, min(CHUNK_SIZE, file_size - received))
                 f.write(chunk)
@@ -169,7 +170,7 @@ def receive_one_file(conn, addr, dest):
                 received += len(chunk)
                 print_progress(received, file_size, 'Received')
             f.flush()
-            os.fsync(f.fileno())  # push to the device before reading it back
+            os.fsync(fd)  # push to the device before reading it back
 
         digest = recv_exact(conn, 32)  # sender's SHA-256 of the plaintext
         disk_digest = sha256_file(temp_path)  # SHA-256 of what actually landed on disk
