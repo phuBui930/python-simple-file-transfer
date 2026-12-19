@@ -1,5 +1,9 @@
 # Simple Python Socket File Transfer CLI
 
+<p align=center >
+    <img src="screenshot.png">
+</p>
+
 CLI truyền file siêu đơn giản qua TCP socket, chỉ dùng thư viện chuẩn của Python (`socket`, `struct`, `argparse`, `pathlib`, `hashlib`) — không cần cài đặt thêm thư viện ngoài.
 
 Phù hợp làm project minh hoạ lập trình mạng socket trong Python:
